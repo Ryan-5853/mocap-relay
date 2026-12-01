@@ -1,0 +1,13 @@
+# Python bytecode and virtual environments
+__pycache__/
+*.py[cod]
+/.venv/
+
+# Local binding state and service logs
+/bindings.json
+/*.log
+
+# VRPN dependency and build outputs
+/.vrpn-source/
+/.vrpn-build/
+/vrpn-reader

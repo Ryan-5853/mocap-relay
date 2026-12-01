@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>动捕转发</title>
+  <style>
+    :root { color-scheme: light; --ink:#182b2a; --muted:#536864; --accent:#00675c; --line:#dbe6e0; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:#f2f6f3; color:var(--ink); font:15px/1.5 Inter,"Microsoft YaHei",system-ui,sans-serif; }
+    main { max-width:1120px; margin:auto; padding:44px 24px; }
+    header, .section-heading, .actions { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+    header, .section-heading { justify-content:space-between; }
+    header { margin-bottom:26px; }
+    h1, h2, p { margin:0; }
+    h1 { font-size:clamp(27px,4vw,38px); letter-spacing:-.04em; }
+    h2 { font-size:20px; }
+    .source { color:var(--muted); margin-top:5px; }
+    .panel { background:white; border:1px solid var(--line); border-radius:14px; padding:20px; margin-bottom:18px; }
+    .section-heading { margin-bottom:16px; }
+    .tag { display:inline-block; border-radius:100px; padding:3px 10px; color:#41514e; background:#eaf0ee; font-size:13px; white-space:nowrap; }
+    .tag.live { color:#075a43; background:#dcf3e8; }
+    .tag.stale { color:#775008; background:#fff0ce; }
+    .table-scroll { overflow-x:auto; }
+    table { width:100%; border-collapse:collapse; text-align:left; }
+    th, td { border-bottom:1px solid var(--line); padding:11px 12px; vertical-align:middle; }
+    th { color:var(--muted); font-size:13px; font-weight:600; background:#f5f8f6; white-space:nowrap; }
+    tbody tr:last-child td { border-bottom:0; }
+    .number, code { font-family:"IBM Plex Mono",Consolas,monospace; font-size:13px; white-space:nowrap; font-variant-numeric:tabular-nums; }
+    .empty { color:var(--muted); padding:20px 12px; }
+    form { display:grid; grid-template-columns:minmax(150px,1fr) minmax(200px,1.6fr) auto; align-items:end; gap:12px; margin-bottom:14px; }
+    label { display:grid; gap:5px; font-size:13px; color:var(--muted); }
+    button, input, select { font:inherit; border:1px solid #c5d5cf; border-radius:8px; min-height:40px; }
+    input, select { padding:7px 10px; width:100%; background:#fff; color:var(--ink); }
+    button { cursor:pointer; padding:7px 13px; background:#fff; color:var(--accent); white-space:nowrap; }
+    button:hover { background:#ebf5ef; }
+    button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+    button.primary:hover { background:#00554d; }
+    button:disabled { opacity:.5; cursor:default; }
+    td button { min-height:32px; padding:4px 9px; font-size:13px; }
+    .message { color:var(--accent); min-height:23px; margin-bottom:8px; }
+    .message.error { color:#9b302a; }
+    a { color:var(--accent); }
+    :focus-visible { outline:2px solid #00786e; outline-offset:2px; }
+    @media (max-width:640px) { main { padding:24px 12px; } .panel { padding:14px; } form { grid-template-columns:1fr; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>动捕转发</h1>
+        <p class="source" id="source">正在读取 VRPN 状态</p>
+      </div>
+      <span id="connection" class="tag" role="status">连接中</span>
+    </header>
+    <section class="panel" aria-labelledby="bodies-title">
+      <div class="section-heading"><h2 id="bodies-title">刚体监看</h2></div>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>刚体</th><th>传感器</th><th>状态</th><th>位置 XYZ</th><th>四元数 XYZW</th><th>接收时间</th></tr></thead>
+          <tbody id="body-list"><tr><td class="empty" colspan="6">正在等待刚体数据</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+    <section class="panel" aria-labelledby="bindings-title">
+      <div class="section-heading">
+        <h2 id="bindings-title">下游绑定</h2>
+        <a href="/api/v1/poses">查看 JSON 接口</a>
+      </div>
+      <form id="binding-form">
+        <label>下游别名
+          <input id="alias" maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}" placeholder="例如 robot_base" required autocomplete="off">
+        </label>
+        <label>刚体
+          <select id="target" required><option value="">请选择刚体</option></select>
+        </label>
+        <button id="save" class="primary" type="submit" disabled>保存绑定</button>
+      </form>
+      <p id="message" class="message" role="status"></p>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>别名</th><th>当前刚体</th><th>状态</th><th>操作</th></tr></thead>
+          <tbody id="binding-list"><tr><td class="empty" colspan="4">暂无绑定</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+  <script>
+    const byId = id => document.getElementById(id);
+    const source = byId("source");
+    const connection = byId("connection");
+    const bodies = byId("body-list");
+    const bindings = byId("binding-list");
+    const form = byId("binding-form");
+    const alias = byId("alias");
+    const target = byId("target");
+    const save = byId("save");
+    const message = byId("message");
+    const statusLabel = {live:"实时", stale:"数据超时", waiting:"等待数据"};
+    const key = body => JSON.stringify({tracker:body.tracker, sensor:body.sensor});
+    const timeFormat = new Intl.DateTimeFormat("zh-CN", {
+      hour:"2-digit", minute:"2-digit", second:"2-digit", fractionalSecondDigits:3,
+    });
+    let bodyOptions = "";
+    let bindingRows = "";
+    let busy = false;
+
+    function cell(row, value, className = "") {
+      const element = row.insertCell();
+      element.className = className;
+      if (value instanceof HTMLElement) element.append(value);
+      else element.textContent = value;
+      return element;
+    }
+
+    function tag(label, state = "") {
+      const element = document.createElement("span");
+      element.className = "tag " + state;
+      element.textContent = label;
+      return element;
+    }
+
+    function empty(table, columns, label) {
+      cell(table.insertRow(), label, "empty").colSpan = columns;
+    }
+
+    function notify(text, error = false) {
+      message.textContent = text;
+      message.classList.toggle("error", error);
+    }
+
+    function render(data) {
+      const upstream = data.source;
+      source.textContent = "VRPN · " + upstream.endpoint
+        + (upstream.endpoint !== upstream.configured ? "（配置地址 " + upstream.configured + "）" : "");
+      const streaming = data.bodies.some(body => body.status === "live");
+      connection.className = "tag " + (streaming ? "live" : upstream.connected ? "stale" : "");
+      connection.textContent = streaming ? "正在接收" : upstream.connected ? "已连接 · 等待姿态" : "正在重连";
+      bodies.replaceChildren();
+      if (!data.bodies.length) empty(bodies, 6, "正在等待刚体数据");
+      for (const body of data.bodies) {
+        const row = bodies.insertRow();
+        const number = values => values ? values.map(value => value.toFixed(5)).join("  ") : "—";
+        cell(row, body.tracker);
+        cell(row, body.sensor, "number");
+        cell(row, tag(statusLabel[body.status], body.status));
+        cell(row, number(body.pose?.position), "number");
+        cell(row, number(body.pose?.quaternion), "number");
+        cell(row, body.pose ? timeFormat.format(body.pose.received_at_us / 1000) : "—", "number");
+      }
+      const options = data.bodies.map(body => [key(body), body.tracker + " / " + body.sensor]);
+      const optionSignature = JSON.stringify(options);
+      if (optionSignature !== bodyOptions) {
+        const selected = target.value;
+        target.replaceChildren(new Option("请选择刚体", ""));
+        for (const [value, label] of options) target.add(new Option(label, value));
+        target.value = options.some(([value]) => value === selected) ? selected : "";
+        bodyOptions = optionSignature;
+      }
+      save.disabled = busy || !options.length;
+      const rows = Object.entries(data.poses).map(([name, body]) => [name, key(body), body.status]);
+      const rowSignature = JSON.stringify(rows);
+      if (rowSignature === bindingRows) return;
+      bindingRows = rowSignature;
+      bindings.replaceChildren();
+      if (!rows.length) empty(bindings, 4, "暂无绑定");
+      for (const [name, bodyKey, status] of rows) {
+        const row = bindings.insertRow();
+        const body = JSON.parse(bodyKey);
+        const link = document.createElement("a");
+        link.href = "/api/v1/poses/" + encodeURIComponent(name);
+        link.textContent = name;
+        cell(row, link, "number");
+        cell(row, body.tracker + " / " + body.sensor);
+        cell(row, tag(statusLabel[status], status));
+        const actions = document.createElement("div");
+        actions.className = "actions";
+        const edit = document.createElement("button");
+        edit.textContent = "换绑";
+        edit.onclick = () => { alias.value = name; target.value = bodyKey; target.focus(); };
+        const remove = document.createElement("button");
+        remove.textContent = "移除";
+        remove.onclick = () => {
+          if (confirm("移除绑定 " + name + "？")) change("DELETE", name);
+        };
+        actions.append(edit, remove);
+        cell(row, actions);
+      }
+    }
+
+    async function refresh() {
+      const response = await fetch("/api/v1/state", {signal:AbortSignal.timeout(3500)});
+      if (!response.ok) throw new Error("状态请求失败");
+      render(await response.json());
+    }
+
+    async function change(method, name, value) {
+      if (busy) return;
+      busy = save.disabled = true;
+      try {
+        const response = await fetch("/api/v1/bindings/" + encodeURIComponent(name), {
+          method,
+          ...(value ? {headers:{"Content-Type":"application/json"}, body:value} : {}),
+          signal:AbortSignal.timeout(5000),
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error);
+        notify(method === "PUT" ? "已保存绑定 " + name : "已移除绑定 " + name);
+        if (method === "PUT") form.reset();
+      } catch (error) {
+        notify("绑定操作失败。 " + error.message, true);
+      } finally {
+        busy = false;
+        save.disabled = target.options.length < 2;
+        bindingRows = "";
+      }
+    }
+
+    form.onsubmit = event => {
+      event.preventDefault();
+      change("PUT", alias.value.trim(), target.value);
+    };
+
+    async function poll() {
+      try {
+        await refresh();
+      } catch {
+        connection.className = "tag stale";
+        connection.textContent = "转发服务暂不可达";
+        if (bodies.rows.length) {
+          bodies.replaceChildren();
+          empty(bodies, 6, "正在等待服务恢复");
+        }
+        save.disabled = true;
+      } finally {
+        setTimeout(poll, 200);
+      }
+    }
+    poll();
+  </script>
+</body>
+</html>

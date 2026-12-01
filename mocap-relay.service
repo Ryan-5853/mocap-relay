@@ -1,0 +1,15 @@
+[Unit]
+Description=Avatar VRPN motion capture relay
+After=network.target
+
+[Service]
+Type=simple
+User=teleai
+WorkingDirectory=/home/teleai/mocap-relay
+ExecStart=/usr/bin/python3 /home/teleai/mocap-relay/relay.py --listen 0.0.0.0 --port 8080 --source 192.168.31.23:3883 --source 127.0.0.1:3883
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
