@@ -11,3 +11,8 @@ __pycache__/
 /.vrpn-source/
 /.vrpn-build/
 /vrpn-reader
+/.build/
+/.build-rate/
+/.deps/
+/.cpp-deploy/
+/mocap-relay
